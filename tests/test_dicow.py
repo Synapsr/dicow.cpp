@@ -26,14 +26,14 @@ SPEAKER meeting 1 6.40 1.00 <NA> <NA> Alice <NA> <NA>
 
 class SharedSources(unittest.TestCase):
     def test_turns_and_masks_in_c(self):
-        """Sondine's own test of the turns and the STNO masks."""
+        """Sondine's own test of the turns, the STNO masks and the choice of the language."""
         with tempfile.TemporaryDirectory() as out:
             binary = Path(out) / "dicow-turns-test"
             sources = [ROOT / "sondine" / name for name in ("dicow-turns-test.c", "dicow-turns.c", "worker-io.c")]
             subprocess.run([shutil.which("cc") or "clang", "-std=gnu17", "-Wall", "-Wextra", "-o", binary,
                             *sources, "-lm", "-lpthread"], check=True)
-            subprocess.run([binary, ROOT / "sondine" / "transcribe-turns.jsonl",
-                            ROOT / "sondine" / "transcribe-turns-invalid.jsonl"], check=True)
+            fixtures = ("transcribe-turns.jsonl", "transcribe-turns-invalid.jsonl", "language.tsv", "language-windows.tsv")
+            subprocess.run([binary, *(ROOT / "sondine" / name for name in fixtures)], check=True)
 
     def test_patch_is_the_pinned_one(self):
         self.assertEqual(dicow.sha256(ROOT / "sondine" / "whisper-cpp-dicow.patch"), dicow.pins()["patch_sha256"])

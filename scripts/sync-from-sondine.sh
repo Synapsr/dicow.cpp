@@ -19,6 +19,8 @@ FILES=(
   native/worker-common/worker-io.h
   packages/engines/src/dicow-native/fixtures/transcribe-turns.jsonl
   packages/engines/src/dicow-native/fixtures/transcribe-turns-invalid.jsonl
+  packages/engines/src/dicow-native/fixtures/language.tsv
+  packages/engines/src/dicow-native/fixtures/language-windows.tsv
 )
 RUNTIME=packages/engines/src/dicow-native/runtime.ts
 
