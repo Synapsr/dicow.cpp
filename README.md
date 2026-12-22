@@ -22,8 +22,8 @@ cd dicow.cpp
 ```
 
 The first run says what it is about to fetch, then downloads about 1.2 GB and
-compiles whisper.cpp. FIRST_RUN Every
-download is pinned and checked by its sha256. Everything stays in this folder
+compiles whisper.cpp. On an M5 it took 8 minutes, nearly all of it the download.
+Every download is pinned and checked by its sha256. Everything stays in this folder
 (`build/` and `models/`), and your audio never leaves the machine.
 
 The output looks like this (invented here):
@@ -92,7 +92,9 @@ These figures come from Sondine's own command-line tool, with the same patch
 file. Since then, a segment can no longer start before its speaker does. This
 repository's command has not been scored on a corpus.
 
-M5_LINE
+With this repository, on an M5 with 32 GB running on battery: a 17 min 29 s
+meeting with 4 speakers (AMI ES2004a, English) took 2 min 37 s from start to
+finish with Q5_0, or 6.7× real time. That was a single run.
 
 ## Limits
 
@@ -103,7 +105,8 @@ M5_LINE
 - **Measured on French only.** The demo is in English and works, but no error
   rate was measured in another language. AMI, the demo's corpus, is also one of
   the corpora DiCoW was trained on.
-- On the demo, DiCoW writes in lower case and without punctuation.
+- On the AMI meeting tried here, DiCoW writes in lower case, without
+  punctuation, and spells contractions out ("it is").
 - **Tried on macOS with Apple silicon only.** Linux has not been tried. The
   diarizer downloaded here is a Mac program, so `--turns` would be required there.
 - At most 64 speakers. Recordings over 55 minutes are cut in a silence and

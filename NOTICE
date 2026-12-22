@@ -9,7 +9,7 @@ sondine/COMMIT.
 What it is built on, none of which is in this repository unless said so:
 
 - whisper.cpp v1.8.3 and the ggml it carries
-  (https://github.com/ggml-org/whisper.cpp), MIT, Copyright (c) 2023-2026 The
+  (https://github.com/ggml-org/whisper.cpp), MIT, Copyright (c) 2023-2024 The
   ggml authors. Fetched, patched and compiled on your machine.
   sondine/whisper-cpp-dicow.patch quotes lines of it: its license is in
   licenses/whisper.cpp-MIT.txt.

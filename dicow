@@ -175,7 +175,7 @@ def build():
     # Tracked files as the revision has them, then the patch.
     run([*git, "checkout", "--quiet", "--force", "--", "."])
     run([*git, "apply", "--whitespace=nowarn", patch])
-    say("Compiling the worker (a few minutes on a slow machine)")
+    say("Compiling the worker")
     run(["cmake", "-S", ROOT, "-B", WORKER.parent, f"-DWHISPER_DIR={WHISPER}",
          f"-DWHISPER_REVISION={revision}", f"-DPATCH_SHA256={patch_sha256}"])
     run(["cmake", "--build", WORKER.parent, "--target", "dicow-worker",
