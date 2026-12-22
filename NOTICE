@@ -1,10 +1,9 @@
 dicow.cpp
-Copyright (C) 2026 Téo Goulois
+Copyright (c) 2026 Téo Goulois
 
-dicow.cpp is free software: you can redistribute it and/or modify it under the
-terms of the GNU Affero General Public License version 3 (see LICENSE). The
-files in sondine/ come from Sondine, under the same license, at the commit in
-sondine/COMMIT.
+dicow.cpp is under the MIT license (see LICENSE), the files in sondine/
+included. They come from Sondine, at the commit in sondine/COMMIT. Sondine
+itself is under AGPL-3.0; their author gives these files under MIT here.
 
 What it is built on, none of which is in this repository unless said so:
 

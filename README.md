@@ -160,7 +160,7 @@ it, cite their papers:
 
 | What                                                                                       | Whose                           | License     |
 | ------------------------------------------------------------------------------------------ | ------------------------------- | ----------- |
-| This repository, patch included                                                            | Téo Goulois                     | AGPL-3.0    |
+| This repository, patch included                                                            | Téo Goulois                     | MIT         |
 | [DiCoW v3.3 large](https://huggingface.co/BUT-FIT/DiCoW_v3_3_large), [converted to GGML](https://huggingface.co/Synapsr/dicow-v3.3-large-ggml) | BUT Speech@FIT | CC-BY-4.0 |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and ggml                            | the ggml authors                | MIT         |
 | [speech.cpp](https://github.com/nyosegawa/speech.cpp), which runs the diarizer             | its authors                     | MIT         |
