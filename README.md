@@ -72,17 +72,20 @@ from, on the 8 test meetings of
 Apple M2, 16 GB, with the same diarizer as here. The diarizer found the right
 number of speakers in all 8.
 
-| Weights          | tcpWER  | cpWER   | WER     | Speed           | Peak memory |
-| ---------------- | ------- | ------- | ------- | --------------- | ----------- |
-| Q8_0             | 17.29 % | 17.10 % | 20.99 % | 3.15× real time | 2.53 GB     |
-| Q5_0 (default)   | 17.55 % | 17.35 % | 21.27 % | 2.59× real time | 1.93 GB     |
+| Weights        | tcpWER  | cpWER   | WER     | Speed           | Memory  |
+| -------------- | ------- | ------- | ------- | --------------- | ------- |
+| Q8_0           | 17.29 % | 17.10 % | 20.99 % | 3.15× real time | 2.75 GB |
+| Q5_0 (default) | 17.55 % | 17.35 % | 21.27 % | 2.59× real time | 2.19 GB |
 
 - tcpWER counts a word as wrong if it is misheard, given to the wrong speaker, or
   placed more than 5 seconds off.
-- Speed and memory come from an earlier run on the same meetings, before the
-  repair of looping windows was added. Another job slowed the end of the Q5_0
-  run; it ran at 3.00× on the six meetings before that. The run that gave the
-  error rates was slower (2.56× and 2.61×), also with other work on the machine.
+- Speed comes from an earlier run on the same meetings, before the repair of
+  looping windows and before the present worker, which takes about 30 % less time
+  and writes the same words. The eight meetings were not timed again. Another job
+  slowed the end of the Q5_0 run; it ran at 3.00× on the six meetings before that.
+- Memory is what the Mac really sets aside while DiCoW decodes: the rise of the
+  system's wired pages, on two minutes of a meeting with four speakers. A longer
+  recording takes more, by an estimated 0.85 GB per hour.
 - Each speaker is a separate pass, so more speakers take longer.
 - Half of the words are timed within 30 ms of the reference.
 - With unquantized weights, one of these meetings scores the same as the original
