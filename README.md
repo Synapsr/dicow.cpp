@@ -34,8 +34,8 @@ The output looks like this (invented here):
 [00:00:06] Speaker 1: except for the colour
 ```
 
-WAV files work as they are. Other formats go through macOS's `afconvert`, then
-`ffmpeg` if you have it.
+WAV, MP3, M4A and the other formats macOS reads are converted with its own
+`afconvert`. For the rest (WebM, for one), install `ffmpeg`.
 
 | Option              | What it does                                                         |
 | ------------------- | -------------------------------------------------------------------- |
@@ -98,8 +98,8 @@ finish with Q5_0, or 6.7× real time. That was a single run.
 
 ## Limits
 
-- **One language per recording.** A conversation that switches language comes out
-  wrong in the parts that are not in the main one.
+- **One language per recording.** DiCoW is told one language and keeps it.
+  Expect errors where people switch to another; how many was not measured.
 - **It depends on the speaker turns.** A voice the diarizer misses is not
   transcribed, and two voices it merges come out as one.
 - **Measured on French only.** The demo is in English and works, but no error
