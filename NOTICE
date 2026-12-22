@@ -1,0 +1,31 @@
+dicow.cpp
+Copyright (C) 2026 Téo Goulois
+
+dicow.cpp is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License version 3 (see LICENSE). The
+files in sondine/ come from Sondine, under the same license, at the commit in
+sondine/COMMIT.
+
+What it is built on, none of which is in this repository unless said so:
+
+- whisper.cpp v1.8.3 and the ggml it carries
+  (https://github.com/ggml-org/whisper.cpp), MIT, Copyright (c) 2023-2026 The
+  ggml authors. Fetched, patched and compiled on your machine.
+  sondine/whisper-cpp-dicow.patch quotes lines of it: its license is in
+  licenses/whisper.cpp-MIT.txt.
+- DiCoW v3.3 large (https://huggingface.co/BUT-FIT/DiCoW_v3_3_large), by BUT
+  Speech@FIT, CC-BY-4.0. Downloaded from
+  https://huggingface.co/Synapsr/dicow-v3.3-large-ggml, converted to GGML and
+  quantized, without its CTC head. The patch and the worker follow the decoding
+  published with the model (generation.py, utils.py) and carry the
+  suppress_tokens list of its generation_config.json. BUT Speech@FIT's inference
+  code (https://github.com/BUTSpeechFIT/DiCoW) is under Apache-2.0.
+- speech.cpp 0.9.3 (https://github.com/nyosegawa/speech.cpp), MIT. Its release
+  for macOS is downloaded and run as it is.
+- Nemotron-3-Diarization 99M (https://huggingface.co/nvidia/Nemotron-3-Diarization),
+  Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES, OpenMDW-1.1. Downloaded as
+  the GGUF made by Sakasegawa
+  (https://huggingface.co/sakasegawa/Nemotron-3-Diarization-GGUF).
+- The demo's audio: 30 seconds of meeting ES2004a of the AMI Meeting Corpus
+  (https://groups.inf.ed.ac.uk/ami/corpus/), CC-BY-4.0. Read from the corpus's
+  own site, unchanged but for the cut.
