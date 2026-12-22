@@ -1,0 +1,544 @@
+#!/usr/bin/env python3
+"""Who said what, even when people talk over each other: DiCoW on your own audio.
+
+  ./dicow audio.wav                 the first run builds and downloads what is missing
+  ./dicow --demo                    30 s of a public meeting where people interrupt each other
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import wave
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SONDINE = ROOT / "sondine"
+BUILD = ROOT / "build"
+MODELS = ROOT / "models"
+WHISPER = BUILD / "whisper.cpp"
+WORKER = BUILD / "worker" / "dicow-worker"
+STAMP = BUILD / "worker" / "stamp"
+SPEECH = BUILD / "speech"
+
+RATE = 16000
+WHISPER_REPOSITORY = "https://github.com/ggml-org/whisper.cpp"
+# Every download, pinned: where, how many bytes, which sha256.
+DICOW = "https://huggingface.co/Synapsr/dicow-v3.3-large-ggml/resolve/cde2c7a096f9b61d2af096920fb993accd0a749e/"
+MODEL = {
+    "q5": {
+        "name": "DiCoW v3.3 large, Q5_0",
+        "url": DICOW + "ggml-dicow-v3.3-large-q5_0.bin",
+        "bytes": 1_082_495_027,
+        "sha256": "5d98153b438867ee2f84febc7aafad3a6f4608a175333da71ae6f27d5bf09141",
+    },
+    "q8": {
+        "name": "DiCoW v3.3 large, Q8_0",
+        "url": DICOW + "ggml-dicow-v3.3-large-q8_0.bin",
+        "bytes": 1_657_893_107,
+        "sha256": "6973ac9ba78860c0b50d990a95cb21b38e866247d279c5979f388668ba6bc382",
+    },
+}
+DIARIZER = {
+    "name": "Nemotron-3-Diarization 99M, Q8_0",
+    "url": "https://huggingface.co/sakasegawa/Nemotron-3-Diarization-GGUF/resolve/"
+    "9096d41cb78bba7ac882b96d453e25239eac692b/Nemotron-3-Diarization-99M-Q8_0.gguf",
+    "bytes": 106_179_488,
+    "sha256": "336df6350dce2ea5ff06aa6e2b249d331a859ced13305fbb45c44bdb3c0abe20",
+}
+SPEECH_ZIP = {
+    "name": "speech.cpp 0.9.3, which runs the diarizer",
+    "url": "https://github.com/nyosegawa/speech.cpp/releases/download/v0.9.3/"
+    "speech-0.9.3-macos-arm64-metal.zip",
+    "bytes": 5_815_053,
+    "sha256": "d85f4980dfa2068004dded069d4311cddb292c9f9d758da489123d6e55c0df3d",
+}
+SPEECH_SHA256 = "e25f01cb1ee583498a6150583766890f4aca6fefed857cec1bfb2037c534a36f"
+# 30 s of AMI's ES2004a (CC-BY-4.0), read out of the corpus's own file by byte range.
+DEMO = {
+    "name": "30 s of the AMI Meeting Corpus, ES2004a (CC-BY-4.0)",
+    "url": "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/ES2004a/audio/ES2004a.Mix-Headset.wav",
+    "bytes": 960_000,
+    "sha256": "42231557b667e6e496697e8dace5c1325303cc5e88edb558b1d699b5abf42415",
+    "start_s": 566,
+}
+
+# The worker takes 60 min at once; a longer recording is cut in a silence.
+MAX_REQUEST_S = 55 * 60
+CUT_SEARCH_S = 5 * 60
+CHUNK_BYTES = 10 * RATE * 2
+MAX_SPEAKERS = 64
+
+
+class Failure(Exception):
+    """Something the user can act on: its message is all they see."""
+
+
+def say(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+# --- Setup: whisper.cpp, the patch, the models ------------------------------
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run(command, log=None, **options):
+    """Runs a command; its output is shown only when it fails."""
+    result = subprocess.run(
+        [str(part) for part in command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options
+    )
+    if result.returncode != 0:
+        tail = result.stdout.decode("utf8", "replace").strip()[-3000:]
+        raise Failure(f"{tail}\n\n`{' '.join(str(part) for part in command)}` failed")
+    return result.stdout.decode("utf8", "replace")
+
+
+def megabytes(count):
+    return f"{count / 1e9:.2f} GB" if count >= 1e9 else f"{count / 1e6:.1f} MB"
+
+
+def download(item, path):
+    """Fetches `item` to `path`, resumed if it was interrupted, kept only if its sha256 is right."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    say(f"Downloading {item['name']} ({megabytes(item['bytes'])})")
+    command = ["curl", "--fail", "--location", "--retry", "3", "--output", str(part)]
+    command += ["--progress-bar"] if sys.stderr.isatty() else ["--silent", "--show-error"]
+    if "start_s" in item:
+        first = 44 + item["start_s"] * RATE * 2
+        command += ["--range", f"{first}-{first + item['bytes'] - 1}"]
+    elif part.exists():
+        if part.stat().st_size >= item["bytes"]:
+            part.unlink()
+        else:
+            command += ["--continue-at", "-"]
+    if subprocess.run([*command, item["url"]]).returncode != 0:
+        raise Failure(f"could not download {item['url']}; run the command again to resume")
+    actual = sha256(part)
+    if actual != item["sha256"]:
+        part.unlink()
+        raise Failure(f"{item['url']} has sha256 {actual}, not the pinned {item['sha256']}; deleted")
+    part.replace(path)
+
+
+def file_of(item):
+    return MODELS / item["url"].rsplit("/", 1)[1]
+
+
+def pins():
+    return json.loads((SONDINE / "pins.json").read_text())
+
+
+def build_stamp():
+    """What the worker is built from: it is built again when any of it changes."""
+    digest = hashlib.sha256()
+    for path in [ROOT / "CMakeLists.txt", *sorted(SONDINE.iterdir())]:
+        digest.update(path.name.encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
+
+
+def needs_build():
+    return not (WORKER.exists() and STAMP.exists() and STAMP.read_text() == build_stamp())
+
+
+def build():
+    revision, patch_sha256 = pins()["whisper_cpp_revision"], pins()["patch_sha256"]
+    patch = SONDINE / "whisper-cpp-dicow.patch"
+    if sha256(patch) != patch_sha256:
+        raise Failure(f"{patch} is not the patch sondine/pins.json names")
+    git = ["git", "-C", WHISPER]
+    if not (WHISPER / ".git").exists():
+        WHISPER.mkdir(parents=True, exist_ok=True)
+        run([*git, "init", "--quiet"])
+    try:
+        head = run([*git, "rev-parse", "--verify", "HEAD"]).strip()
+    except Failure:
+        head = ""
+    if head != revision:
+        say(f"Fetching whisper.cpp at {revision[:12]}")
+        run([*git, "fetch", "--quiet", "--depth", "1", WHISPER_REPOSITORY, revision])
+        run([*git, "checkout", "--quiet", "--force", "--detach", revision])
+    # Tracked files as the revision has them, then the patch.
+    run([*git, "checkout", "--quiet", "--force", "--", "."])
+    run([*git, "apply", "--whitespace=nowarn", patch])
+    say("Compiling the worker (a few minutes on a slow machine)")
+    run(["cmake", "-S", ROOT, "-B", WORKER.parent, f"-DWHISPER_DIR={WHISPER}",
+         f"-DWHISPER_REVISION={revision}", f"-DPATCH_SHA256={patch_sha256}"])
+    run(["cmake", "--build", WORKER.parent, "--target", "dicow-worker",
+         "--parallel", str(os.cpu_count() or 4)])
+    STAMP.write_text(build_stamp())
+
+
+def install_speech():
+    archive = BUILD / "speech.zip"
+    download(SPEECH_ZIP, archive)
+    with zipfile.ZipFile(archive) as files:
+        SPEECH.write_bytes(files.read("speech"))
+    archive.unlink()
+    if sha256(SPEECH) != SPEECH_SHA256:
+        SPEECH.unlink()
+        raise Failure("the `speech` executable is not the pinned one")
+    SPEECH.chmod(0o755)
+
+
+def set_up(model, diarize, demo):
+    """Builds and downloads what is missing, once said what and how much."""
+    if diarize and (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+        raise Failure("the diarizer this script downloads runs on Apple silicon only: "
+                      "give your own speaker turns with --turns")
+    compile_it = needs_build()
+    items = [(MODEL[model], file_of(MODEL[model]))]
+    if diarize:
+        items += [(DIARIZER, file_of(DIARIZER)), (SPEECH_ZIP, SPEECH)]
+    if demo:
+        items += [(DEMO, demo_file())]
+    items = [(item, path) for item, path in items if not path.exists()]
+    if not compile_it and not items:
+        return
+    missing = [tool for tool in (["git", "cmake", "c++"] if compile_it else []) + ["curl"]
+               if shutil.which(tool) is None]
+    if missing:
+        raise Failure(f"needed first: {', '.join(missing)}. On a Mac, `xcode-select --install` "
+                      "gives git and the compiler, `brew install cmake` gives cmake")
+    say(f"Missing, and fetched once into {ROOT}:")
+    if compile_it and not (WHISPER / ".git").exists():
+        say("  whisper.cpp's source, from GitHub (about 7 MB), patched and compiled here")
+    elif compile_it:
+        say("  the worker, compiled here")
+    for item, _ in items:
+        say(f"  {item['name']}: {megabytes(item['bytes'])} from {item['url'].split('/')[2]}")
+    if items:
+        say(f"  {megabytes(sum(item['bytes'] for item, _ in items))} to download in all")
+    if compile_it:
+        build()
+    for item, path in items:
+        if item is SPEECH_ZIP:
+            install_speech()
+        else:
+            download(item, path)
+
+
+def demo_file():
+    return MODELS / f"ami-es2004a-{DEMO['start_s']}s.pcm"
+
+
+# --- Audio ------------------------------------------------------------------
+
+
+def read_audio(path, scratch):
+    """The recording as 16 kHz mono PCM16, whatever format it came in."""
+    if path == demo_file():
+        return path.read_bytes()
+    try:
+        return read_wave(path)
+    except (wave.Error, EOFError):
+        pass
+    out = scratch / "audio.wav"
+    attempts = [
+        ["afconvert", "-f", "WAVE", "-d", f"LEI16@{RATE}", "-c", "1", "--mix", str(path), str(out)],
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(path.resolve()), "-vn",
+         "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", str(out)],
+    ]
+    for command in attempts:
+        if shutil.which(command[0]) is None:
+            continue
+        done = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if done.returncode == 0:
+            return read_wave(out)
+    raise Failure(f"cannot read {path}: convert it to WAV first, or install ffmpeg")
+
+
+def read_wave(path):
+    with wave.open(str(path), "rb") as file:
+        if (file.getnchannels(), file.getsampwidth(), file.getframerate()) != (1, 2, RATE):
+            raise wave.Error("not 16 kHz mono PCM16")
+        return file.readframes(file.getnframes())
+
+
+# --- Speaker turns ----------------------------------------------------------
+
+
+def diarize(pcm, scratch):
+    """[(speaker, start, end)] from Nemotron-3-Diarization, voices named in order of appearance."""
+    path = scratch / "diarize.wav"
+    with wave.open(str(path), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(RATE)
+        file.writeframes(pcm)
+    done = subprocess.run(
+        [str(SPEECH), "diarize", str(file_of(DIARIZER)), "--format", "json", "--device", "gpu", str(path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if done.returncode != 0:
+        raise Failure(f"the diarizer failed:\n{done.stderr.decode('utf8', 'replace').strip()[-2000:]}")
+    found = json.loads(done.stdout.decode("utf8").strip().splitlines()[-1])["segments"]
+    turns = [(turn["speaker"], turn["start"], turn["end"]) for turn in found if turn["end"] > turn["start"]]
+    names = {voice: f"Speaker {n}" for n, voice in enumerate(by_appearance(turns), 1)}
+    return [(names[voice], start, end) for voice, start, end in turns]
+
+
+def read_rttm(text, stem):
+    """[(speaker, start, end)] from the SPEAKER lines of an RTTM file."""
+    files = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        fields = line.split()
+        if not fields or fields[0] != "SPEAKER":
+            continue
+        try:
+            start, length = float(fields[3]), float(fields[4])
+            speaker = fields[7]
+        except (IndexError, ValueError):
+            raise Failure(f"line {number} of the turns is not RTTM: {line.strip()}") from None
+        if not (0 <= start < float("inf") and 0 <= length < float("inf")):
+            raise Failure(f"line {number} of the turns has a time below 0: {line.strip()}")
+        if length > 0:
+            files.setdefault(fields[1], []).append((speaker, start, start + length))
+    if not files:
+        raise Failure("the turns hold no SPEAKER line")
+    if len(files) > 1 and stem not in files:
+        raise Failure(f"the turns are about {len(files)} recordings, and none is named {stem}")
+    return files[stem] if len(files) > 1 else next(iter(files.values()))
+
+
+def by_appearance(turns):
+    """The speakers, the first to speak first."""
+    first = {}
+    for speaker, start, _ in turns:
+        first[speaker] = min(start, first.get(speaker, start))
+    return sorted(first, key=first.get)
+
+
+def check_turns(turns, duration):
+    if len(by_appearance(turns)) > MAX_SPEAKERS:
+        raise Failure(f"more than {MAX_SPEAKERS} speakers")
+    last = max((end for _, _, end in turns), default=0)
+    if last > duration + 0.5:
+        raise Failure(f"the turns go on until {clock(last)}, and the audio ends at {clock(duration)}: "
+                      "are they about this recording?")
+
+
+def cuts(turns, duration, limit=MAX_REQUEST_S, search=CUT_SEARCH_S):
+    """[(start, end)] of at most `limit` seconds, cut in the longest silence before each limit."""
+    parts, start = [], 0.0
+    while duration - start > limit:
+        low, high = start + limit - search, start + limit
+        quiet, best = low, (0.0, high)
+        for _, a, b in sorted(turns, key=lambda turn: turn[1]):
+            if b <= quiet:
+                continue
+            if a >= high:
+                break
+            if a > quiet:
+                best = max(best, (a - quiet, (a + quiet) / 2), key=lambda gap: gap[0])
+            quiet = max(quiet, b)
+        if quiet < high:
+            best = max(best, (high - quiet, (high + quiet) / 2), key=lambda gap: gap[0])
+        parts.append((start, best[1]))
+        start = best[1]
+    return [*parts, (start, duration)]
+
+
+# --- Transcription ----------------------------------------------------------
+
+
+class Worker:
+    """sondine/sondine-dicow-worker.cpp, one JSON message per line each way."""
+
+    def __init__(self, command):
+        self.log = tempfile.TemporaryFile()
+        self.process = subprocess.Popen(
+            [str(part) for part in command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log
+        )
+        self.answer("ready")
+
+    def answer(self, wanted, on_progress=lambda done: None):
+        for line in self.process.stdout:
+            message = json.loads(line)
+            if message["type"] == wanted:
+                return message
+            if message["type"] == "progress":
+                on_progress(message["done"])
+            elif message["type"] in ("error", "fatal"):
+                raise Failure(f"DiCoW: {message['error']['message']}")
+        self.log.seek(0)
+        tail = self.log.read().decode("utf8", "replace").strip()[-2000:]
+        raise Failure(f"the DiCoW worker stopped:\n{tail}")
+
+    def send(self, message):
+        try:
+            self.process.stdin.write(json.dumps(message).encode() + b"\n")
+            self.process.stdin.flush()
+        except BrokenPipeError:
+            self.answer("end")
+
+    def transcribe(self, pcm, turns, language, on_progress):
+        """`turns` as [(voice number, start, end)], from the start of `pcm`."""
+        for seq, at in enumerate(range(0, len(pcm), CHUNK_BYTES)):
+            data = base64.b64encode(pcm[at : at + CHUNK_BYTES]).decode()
+            self.send({"type": "chunk", "id": "1", "seq": seq, "pcm": data})
+        message = {"type": "transcribe", "id": "1", "sample_rate": RATE, "timestamps": True,
+                   "speakers": True, "turns": [list(turn) for turn in turns]}
+        if language:
+            message["language"] = language
+        self.send(message)
+        return self.answer("end", on_progress)
+
+    def close(self):
+        self.process.kill()
+        self.process.wait()
+        try:
+            self.process.stdin.close()
+        except BrokenPipeError:
+            pass
+        self.process.stdout.close()
+        self.log.close()
+
+
+def words_by_segment(end):
+    """The worker lists the words in the segments' order; a segment's first word has no space before."""
+    groups = []
+    for token in end["tokens"]:
+        if not token["text"].startswith(" "):
+            groups.append([])
+        groups[-1].append({"start": token["start"], "end": token["end"], "text": token["text"].strip()})
+    if len(groups) != len(end["segments"]):
+        raise Failure("the worker's words do not match its segments")
+    return groups
+
+
+def transcribe(worker, pcm, turns, language=None, on_progress=lambda done: None, limit=MAX_REQUEST_S,
+               search=CUT_SEARCH_S):
+    """{"language", "duration", "segments": [{"start", "end", "speaker", "text", "words"}]}"""
+    duration = len(pcm) / 2 / RATE
+    speakers = by_appearance(turns)
+    segments = []
+    parts = cuts(turns, duration, limit, search)
+    for part, (from_s, to_s) in enumerate(parts):
+        first, last = round(from_s * RATE), round(to_s * RATE)
+        from_s, length = first / RATE, (last - first) / RATE
+        here = []
+        for speaker, start, end in turns:
+            start, end = max(0.0, start - from_s), min(length, end - from_s)
+            if end - start >= 0.02:
+                here.append((speakers.index(speaker), round(start, 3), round(end, 3)))
+        if not here:
+            continue
+        end = worker.transcribe(pcm[first * 2 : last * 2], here, language,
+                                lambda done: on_progress((part + done) / len(parts)))
+        # One language for the whole recording: the one its first part is in.
+        language = language or end["languages"][0]
+        # The worker numbers the voices as they appear in what it was given.
+        order = sorted({voice for voice, _, _ in here},
+                       key=lambda voice: (min(turn[1] for turn in here if turn[0] == voice), voice))
+        for segment, words in zip(end["segments"], words_by_segment(end)):
+            segments.append({
+                "start": round(segment["start"] + from_s, 3),
+                "end": round(segment["end"] + from_s, 3),
+                "speaker": speakers[order[segment["speaker"]]],
+                "text": segment["text"],
+                "words": [{**word, "start": round(word["start"] + from_s, 3),
+                           "end": round(word["end"] + from_s, 3)} for word in words],
+            })
+    return {"language": language, "duration": round(duration, 3), "segments": segments}
+
+
+# --- Output -----------------------------------------------------------------
+
+
+def clock(seconds, mark=None):
+    """00:01:02, or 00:01:02,345 with `mark` a comma."""
+    ms = round(seconds * 1000)
+    whole = f"{ms // 3_600_000:02}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}"
+    return whole if mark is None else f"{whole}{mark}{ms % 1000:03}"
+
+
+def as_text(result):
+    return "".join(f"[{clock(s['start'])}] {s['speaker']}: {s['text']}\n" for s in result["segments"])
+
+
+def as_srt(result):
+    return "".join(
+        f"{n}\n{clock(s['start'], ',')} --> {clock(s['end'], ',')}\n{s['speaker']}: {s['text']}\n\n"
+        for n, s in enumerate(result["segments"], 1)
+    )
+
+
+def as_json(result):
+    return json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+
+
+def show_progress(done):
+    if sys.stderr.isatty():
+        print(f"\rTranscribing {done:4.0%}", end="\n" if done >= 1 else "", file=sys.stderr, flush=True)
+
+
+# --- Command line -----------------------------------------------------------
+
+
+def arguments():
+    parser = argparse.ArgumentParser(
+        prog="dicow", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("audio", nargs="?", type=Path, help="the recording (WAV, MP3, M4A...)")
+    source.add_argument("--demo", action="store_true", help="transcribe a public excerpt instead")
+    parser.add_argument("--turns", type=Path, metavar="FILE.rttm", help="who speaks when, if you know it already")
+    parser.add_argument("--language", metavar="CODE", help="en, fr, de... (detected if not given)")
+    parser.add_argument("--model", choices=sorted(MODEL), default="q5", help="q8 is larger (default: q5)")
+    shape = parser.add_mutually_exclusive_group()
+    shape.add_argument("--json", dest="write", action="store_const", const=as_json, help="with each word's time")
+    shape.add_argument("--srt", dest="write", action="store_const", const=as_srt, help="subtitles")
+    parser.set_defaults(write=as_text)
+    return parser.parse_args()
+
+
+def main():
+    args = arguments()
+    for path in (args.audio, args.turns):
+        if path is not None and not path.is_file():
+            raise Failure(f"no file at {path}")
+    turns = None
+    if args.turns:
+        stem = args.audio.stem if args.audio else "ES2004a"
+        turns = read_rttm(args.turns.read_text(encoding="utf8"), stem)
+    set_up(args.model, diarize=turns is None, demo=args.demo)
+    with tempfile.TemporaryDirectory(prefix="dicow-") as scratch:
+        scratch = Path(scratch)
+        pcm = read_audio(demo_file() if args.demo else args.audio, scratch)
+        if not pcm:
+            raise Failure("the recording is empty")
+        if turns is None:
+            say("Finding who speaks when")
+            turns = diarize(pcm, scratch)
+    check_turns(turns, len(pcm) / 2 / RATE)
+    say(f"{len(by_appearance(turns))} voices; transcribing each")
+    worker = Worker([WORKER, "worker", file_of(MODEL[args.model])])
+    try:
+        result = transcribe(worker, pcm, turns, args.language, show_progress)
+    finally:
+        worker.close()
+    sys.stdout.write(args.write(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Failure as failure:
+        say(f"dicow: {failure}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
